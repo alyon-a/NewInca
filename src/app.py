@@ -159,6 +159,9 @@ class App(tk.Tk):
         self._image_status = ""
         self._field_width_um = None
         self._scale = 1.0
+        self._image_zoom = 1.0
+        self._image_center = (0, 0)
+        self._image_drag = None
         self._profiles = []
         self._mac_sets = []
         self._logq = queue.Queue()
@@ -243,9 +246,30 @@ class App(tk.Tk):
         image_side = ttk.Frame(self.viewer)
         self.viewer.add(image_side, weight=3)
         self.canvas = tk.Canvas(image_side, background="#2b2b2b", highlightthickness=0,
-                                width=520, height=300)
+                                width=520, height=300, takefocus=True)
         self.canvas.pack(fill=tk.BOTH, expand=True)
         self.canvas.bind("<Configure>", self._resize_image)
+        self.canvas.bind("<Button-1>", self._image_press)
+        self.canvas.bind("<B1-Motion>", self._drag_image)
+        self.canvas.bind("<ButtonRelease-1>", self._image_release)
+        self.canvas.bind("<Double-Button-1>", self._reset_image)
+        for sequence in ("<MouseWheel>", "<Control-MouseWheel>", "<Button-4>",
+                         "<Button-5>", "<Control-Button-4>", "<Control-Button-5>"):
+            self.canvas.bind(sequence, self._image_wheel)
+        if sys.platform == "darwin":
+            self.canvas.bind("<Command-MouseWheel>", self._image_wheel)
+        for factor, sequences in (
+            (1.25, ("plus", "equal", "KP_Add", "Control-plus", "Control-equal",
+                    "Control-KP_Add", "Shift-Up")),
+            (0.8, ("minus", "KP_Subtract", "Control-minus", "Control-KP_Subtract",
+                   "Shift-Down")),
+        ):
+            for sequence in sequences:
+                self.canvas.bind(f"<{sequence}>", lambda e, f=factor: self._zoom_image(f))
+        for key, dx, dy in (("Left", -0.12, 0), ("Right", 0.12, 0),
+                            ("Up", 0, -0.12), ("Down", 0, 0.12)):
+            self.canvas.bind(f"<{key}>", lambda e, x=dx, y=dy: self._pan_image(x, y))
+        self.canvas.bind("<Home>", self._reset_image)
 
         # the table of compositions sits to the right of the photo; the sash
         # can be dragged, and the paned window grows it with the window
@@ -829,6 +853,8 @@ class App(tk.Tk):
         self.canvas.delete("all")
         self._img_ref = None
         self._image_source = None
+        self._image_zoom = 1.0
+        self._image_drag = None
         if not f:
             return
         if not f.images:
@@ -840,6 +866,7 @@ class App(tk.Tk):
                                     text="изображение участка не читается")
             return
         self._image_source = m.to_pil().convert("RGB")
+        self._image_center = (m.width / 2, m.height / 2)
         self._field_width_um = f.images[0].field_width_um()
         self._image_status = "%s — %dx%d, %d бит" % (
             f.name() or f.id, m.width, m.height, m.bits)
@@ -849,16 +876,27 @@ class App(tk.Tk):
         img = self._image_source
         if img is None:
             return
-        self._scale = min(self.canvas.winfo_width() / img.width,
-                          self.canvas.winfo_height() / img.height, 1.0)
-        disp = img.resize((max(1, int(img.width * self._scale)),
-                           max(1, int(img.height * self._scale))))
+        w, h = self.canvas.winfo_width(), self.canvas.winfo_height()
+        fit = min(w / img.width, h / img.height)
+        s = fit * self._image_zoom
+        cx, cy = self._image_center
+        iw, ih = img.width * s, img.height * s
+        ox = (w - iw) / 2 if iw <= w else min(0, max(w - iw, w / 2 - cx * s))
+        oy = (h - ih) / 2 if ih <= h else min(0, max(h - ih, h / 2 - cy * s))
+        self._scale = s
+        self._img_origin = (ox, oy)
+        self._image_center = ((w / 2 - ox) / s, (h / 2 - oy) / s)
+
+        # Resize only the visible part of the raster, even at maximum zoom.
+        left, top = max(0, round(ox)), max(0, round(oy))
+        right = min(w, max(left + 1, round(ox + iw)))
+        bottom = min(h, max(top + 1, round(oy + ih)))
+        box = (max(0, (left - ox) / s), max(0, (top - oy) / s),
+               min(img.width, (right - ox) / s), min(img.height, (bottom - oy) / s))
+        disp = img.resize((right - left, bottom - top), box=box)
         from PIL import ImageTk
         self._img_ref = ImageTk.PhotoImage(disp)
-        # centre the photo in its pane: the table takes the rest of the room
-        # and a left-aligned image would leave one wide empty strip
-        self._img_origin = (max(0, (self.canvas.winfo_width() - disp.width) // 2),
-                            max(0, (self.canvas.winfo_height() - disp.height) // 2))
+        self._image_bounds = (left, top, right, bottom)
         selected = self._selected_spectrum()
         if selected:
             self._highlight(selected[0])
@@ -868,12 +906,69 @@ class App(tk.Tk):
                  if self._field_width_um else "калибровка масштаба недоступна")
         self.status.set("%s · %s" % (self._image_status, field))
 
-    def _redraw_markers(self):
-        self.canvas.delete("all")
+    def _zoom_image(self, factor, x=None, y=None):
+        img = self._image_source
         if self._img_ref is None:
             return
-        ox, oy = getattr(self, "_img_origin", (0, 0))
-        self.canvas.create_image(ox, oy, anchor="nw", image=self._img_ref)
+        w, h = self.canvas.winfo_width(), self.canvas.winfo_height()
+        fit = min(w / img.width, h / img.height)
+        zoom = min(400.0, max(1.0, self._scale * factor / fit))
+        s = fit * zoom
+        ox, oy = self._img_origin
+        left, top, right, bottom = self._image_bounds
+        ax = w / 2 if x is None else min(right, max(left, x))
+        ay = h / 2 if y is None else min(bottom, max(top, y))
+        self._image_center = ((ax - ox) / self._scale + (w / 2 - ax) / s,
+                              (ay - oy) / self._scale + (h / 2 - ay) / s)
+        self._image_zoom = zoom
+        self._resize_image()
+
+    def _image_wheel(self, event):
+        self.canvas.focus_set()
+        if event.num == 4 or event.delta > 0:
+            self._zoom_image(1.25, event.x, event.y)
+        elif event.num == 5 or event.delta < 0:
+            self._zoom_image(0.8, event.x, event.y)
+
+    def _pan_image(self, dx, dy):
+        if self._img_ref is None:
+            return
+        cx, cy = self._image_center
+        self._image_center = (cx + dx * self.canvas.winfo_width() / self._scale,
+                              cy + dy * self.canvas.winfo_height() / self._scale)
+        self._resize_image()
+
+    def _image_press(self, event):
+        self.canvas.focus_set()
+        if self._img_ref is not None:
+            self._image_drag = (event.x, event.y, self._image_center)
+
+    def _drag_image(self, event):
+        if self._image_drag is None:
+            return
+        x, y, (cx, cy) = self._image_drag
+        self._image_center = (cx - (event.x - x) / self._scale,
+                              cy - (event.y - y) / self._scale)
+        self._resize_image()
+
+    def _image_release(self, _event):
+        self._image_drag = None
+
+    def _reset_image(self, _event):
+        self.canvas.focus_set()
+        self._image_drag = None
+        self._image_zoom = 1.0
+        if self._image_source is not None:
+            self._image_center = (self._image_source.width / 2, self._image_source.height / 2)
+            self._resize_image()
+
+    def _redraw_markers(self):
+        if self._img_ref is None:
+            return
+        self.canvas.delete("all")
+        ox, oy = self._img_origin
+        left, top, _, _ = self._image_bounds
+        self.canvas.create_image(left, top, anchor="nw", image=self._img_ref)
         s = self._scale
         for (lbl, xy) in self.lines:
             xs = [x * s + ox for x, y in xy]
@@ -900,19 +995,21 @@ class App(tk.Tk):
         self._draw_scale_bar()
 
     def _draw_scale_bar(self):
-        width, height = self._img_ref.width(), self._img_ref.height()
+        left, top, right, bottom = self._image_bounds
+        width, height = right - left, bottom - top
         if not self._field_width_um or width < 80 or height < 32:
             return
-        bar = render.scale_bar(width, self._field_width_um)
+        visible_um = self._field_width_um * width / (self._image_source.width * self._scale)
+        bar = render.scale_bar(width, visible_um, min_length_um=0)
         if bar is None:
             return
         pixels, text = bar
-        ox, oy = getattr(self, "_img_origin", (0, 0))
-        x, y = ox + 8, oy + height - 7
+        x, y = left + 8, bottom - 7
         label = self.canvas.create_text(x, y - 5, text=text, anchor="sw",
                                         fill="white", font=("Arial", 11))
-        _, top, right, _ = self.canvas.bbox(label)
-        plate = self.canvas.create_rectangle(3, top - 2, max(x + pixels, right) + 5,
+        _, label_top, label_right, _ = self.canvas.bbox(label)
+        plate = self.canvas.create_rectangle(left + 3, label_top - 2,
+                                              max(x + pixels, label_right) + 5,
                                               y + 4, fill="black", width=0)
         self.canvas.tag_lower(plate, label)
         self.canvas.create_line(x, y, x + pixels, y, fill="white", width=2)
@@ -959,9 +1056,11 @@ class App(tk.Tk):
         self._highlight(n)
 
     def _highlight(self, n):
+        if self._img_ref is None:
+            return
         self._redraw_markers()
         s = self._scale
-        ox, oy = getattr(self, "_img_origin", (0, 0))
+        ox, oy = self._img_origin
         for (lbl, xy) in self.lines:
             if str(lbl) != str(n):
                 continue
