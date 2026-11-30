@@ -7,6 +7,7 @@ newINCA -- read INCA .ipj / .ipl project files without INCA.
     newINCA.exe info     <project>    detected format, detector, profile (--json)
     newINCA.exe export   <project> [dir] [--profile NAME]
     newINCA.exe quant    <project> [dir] [--profile NAME]
+    newINCA.exe minal    <project> [dir] [--profile NAME] [--no-coords] [--no-images] [--um]
     newINCA.exe profiles              calibration profiles available
     newINCA.exe macs                  mass absorption tables available
     newINCA.exe selftest <file|dir>   read every project and report problems
@@ -19,7 +20,8 @@ if HERE not in sys.path:
 
 from version import __version__
 
-CLI_COMMANDS = {"list", "info", "profiles", "macs", "export", "quant", "selftest"}
+CLI_COMMANDS = {"list", "info", "profiles", "macs", "export", "quant",
+                "minal", "selftest"}
 
 
 def _safe_streams():

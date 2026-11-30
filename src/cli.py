@@ -21,15 +21,18 @@ def usage():
             "  %s info     <проект.ipj> [--json]\n"
             "  %s export   <проект.ipj> [папка] [--profile ИМЯ]\n"
             "  %s quant    <проект.ipj> [папка] [--profile ИМЯ]\n"
+            "  %s minal    <проект.ipj> [папка] [--profile ИМЯ] [--no-coords]\n"
+            "             [--no-images] [--um]\n"
             "  %s profiles\n"
             "  %s macs     [--mac ИМЯ] [--absorption вкл|выкл]\n"
-            "  %s selftest <файл.ipj | папка> ...\n" % ((p,) * 7))
+            "  %s selftest <файл.ipj | папка> ...\n" % ((p,) * 8))
 
 
 def _parse(argv):
     """split a command line into positionals and the known switches"""
     args, opts = [], {"profile": None, "json": False, "mac": None,
-                      "absorption": None}
+                      "absorption": None, "coords": True, "images": True,
+                      "mode": "px"}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -62,6 +65,18 @@ def _parse(argv):
             continue
         elif a in ("--json", "-j"):
             opts["json"] = True
+            i += 1
+            continue
+        elif a in ("--no-coords", "--no-coord"):
+            opts["coords"] = False
+            i += 1
+            continue
+        elif a == "--no-images":
+            opts["images"] = False
+            i += 1
+            continue
+        elif a in ("--um", "--coords-um"):
+            opts["mode"] = "um"
             i += 1
             continue
         args.append(a)
@@ -172,12 +187,28 @@ def main(argv):
         recs = analysis.analyse_project(project=pr, cal_dir=prof.path)
         os.makedirs(out, exist_ok=True)
         analysis.write_csv(recs, os.path.join(out, "quant.csv"))
+        pipeline.write_minal(recs, os.path.join(out, "minal.tab"), project=pr,
+                             project_path=proj, prof=prof,
+                             coords=opts["coords"], images=opts["images"],
+                             mode=opts["mode"])
         ok = [r for r in recs if not r.get("failed")]
         print("калибровка: %s (%s) — %s" % (prof.title, prof.slug, reason))
         print("анализов: %d пригодных, %d неудачных" % (len(ok), len(recs) - len(ok)))
         for r in recs:
             print("  %-18s %-14s %s" % (r["site"][:18], r["spec"][:14],
                                          analysis.summary_line(r)))
+        return 0
+    if cmd == "minal":
+        import pipeline
+        info = pipeline.export_minal(proj, out, profile=opts["profile"],
+                                     coords=opts["coords"],
+                                     images=opts["images"], mode=opts["mode"])
+        if not info["path"]:
+            return 1
+        print("таблица MINAL: %s" % info["path"])
+        print("анализов в таблице: %d, пропущено: %d"
+              % (info["rows"], len(info["skipped"])))
+        print("колонки: %s" % ", ".join(info["columns"]))
         return 0
     print(usage())
     return 1
