@@ -20,7 +20,7 @@ def usage():
             "  %s list     <проект.ipj>\n"
             "  %s info     <проект.ipj> [--json]\n"
             "  %s export   <проект.ipj> [папка] [--profile ИМЯ]\n"
-            "  %s quant    <проект.ipj> [папка] [--profile ИМЯ]\n"
+            "  %s quant    <проект.ipj> [папка] [--profile ИМЯ] [--algo inca|classic]\n"
             "  %s minal    <проект.ipj> [папка] [--profile ИМЯ] [--no-coords]\n"
             "             [--no-images] [--um]\n"
             "  %s profiles\n"
@@ -31,8 +31,8 @@ def usage():
 def _parse(argv):
     """split a command line into positionals and the known switches"""
     args, opts = [], {"profile": None, "json": False, "mac": None,
-                      "absorption": None, "coords": True, "images": True,
-                      "mode": "px"}
+                      "absorption": None, "algo": None, "coords": True,
+                      "images": True, "mode": "px"}
     i = 0
     while i < len(argv):
         a = argv[i]
@@ -43,6 +43,15 @@ def _parse(argv):
                 continue
         elif a.startswith("--profile="):
             opts["profile"] = a.split("=", 1)[1]
+            i += 1
+            continue
+        elif a in ("--algo", "--algorithm"):
+            if i + 1 < len(argv):
+                opts["algo"] = argv[i + 1]
+                i += 2
+                continue
+        elif a.startswith("--algo="):
+            opts["algo"] = a.split("=", 1)[1]
             i += 1
             continue
         elif a in ("--mac", "-m"):
@@ -85,8 +94,10 @@ def _parse(argv):
 
 
 def _apply_mac(opts):
-    """honour --mac / --absorption without touching the saved settings"""
+    """honour --mac / --absorption / --algo without touching the saved settings"""
     import quant as Q
+    if opts.get("algo"):
+        Q.set_algorithm(opts["algo"], remember=False)
     if opts.get("mac"):
         s = Q.mac_set(opts["mac"])
         if s is None:
@@ -125,6 +136,8 @@ def cmd_info(path, as_json=False):
     print("  μ/ρ        : %s (%s)" % (Q.mac_title(), Q.mac_file()))
     print("  Поглощение : %s" % ("поправка включена" if Q.absorption_enabled()
                                  else "поправка выключена"))
+    print("  Метод      : %s" % ("как INCA (XPP, ширины линий из профиля)"
+                                 if Q.algorithm() == "inca" else "прежний"))
     return 0
 
 

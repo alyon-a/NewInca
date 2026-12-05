@@ -529,6 +529,22 @@ def parse_image(data):
 #  rms residual 5 eV against 12 known lines)
 EV_PER_CH = 9.9885
 ZERO_CH = 19.80
+REFERENCE_CHANNELS = 2048
+
+# The same acquisition range at a different number of channels: INCA records
+# 20 keV either way, and a 1K "recovery"/Camebax project simply has twice the
+# channel width.  Reading such a project with the 2K calibration puts every
+# peak at half its energy -- an Fe K-alpha from 6.40 keV is then measured in
+# the window of a 3.2 keV line, so the quantification finds almost nothing and
+# the composition table loses most of its columns.  Measured on a 1K project:
+# E = 20.02*ch - 197.7 eV, i.e. the channel width scales with the channel count
+# while the zero *energy* (-197.7 eV) and the full range stay the same.
+def calibration_for(channels):
+    """(eV per channel, zero channel) of a spectrum with ``channels`` channels."""
+    if not channels or channels == REFERENCE_CHANNELS:
+        return EV_PER_CH, ZERO_CH
+    k = float(REFERENCE_CHANNELS) / float(channels)
+    return EV_PER_CH * k, ZERO_CH / k
 
 
 def to_energy(ch, ev_per_ch=EV_PER_CH, zero_ch=ZERO_CH):
@@ -687,8 +703,20 @@ class Spectrum:
         return pick(self.streams, role)
 
     def counts(self):
-        c, _ = parse_spectrum(self.stream("spectrum"))
-        return c
+        if getattr(self, "_counts", None) is None:
+            c, _ = parse_spectrum(self.stream("spectrum"))
+            self._counts = c
+        return self._counts
+
+    def calibration(self):
+        """(eV per channel, zero channel) of this spectrum.
+
+        The channel count is the only thing that differs between INCA's 2K and
+        1K acquisitions; see ``calibration_for``.  Every caller that turns a
+        channel into an energy -- peak windows, the plot axis, the CSV dump --
+        has to use this, not the module constants.
+        """
+        return calibration_for(len(self.counts()))
 
     def header(self):
         _, h = parse_spectrum(self.stream("spectrum"))
@@ -1230,10 +1258,11 @@ def export(project, outdir):
                 if not c:
                     continue
                 out = os.path.join(specdir, "%s_%s.csv" % (fname, sp.id))
+                epc, zch = sp.calibration()
                 with open(out, "w", encoding="utf-8") as fh:
                     fh.write("channel,energy_eV,counts\n")
                     for i, v in enumerate(c):
-                        fh.write("%d,%.1f,%d\n" % (i, to_energy(i), v))
+                        fh.write("%d,%.1f,%d\n" % (i, to_energy(i, epc, zch), v))
                 rows.append([s.name(), f.name(), sp.id, "spectrum", len(c), out,
                              sum(c), max(c)])
 

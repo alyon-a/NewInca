@@ -12,11 +12,13 @@ calibration\
 ├─ mac.csv                               прежнее место одной таблицы (fallback)
 ├─ elements.csv, lines.csv               физика, общая для всех приборов
 ├─ xpp_standards.csv                     калибровка по умолчанию
+├─ peakshape.csv                         ширины и центры линий (ProfileOptimizations)
 ├─ profile.ini                           что это за калибровка
 ├─ SOURCE.md
 └─ profiles\
     ├─ msu-cpx-opx-amp-bt\              по папке на протокол измерения
     │   ├─ xpp_standards.csv
+    │   ├─ peakshape.csv
     │   └─ profile.ini
     ├─ msu-fsp-glass\
     ├─ msu-grt\
@@ -99,12 +101,41 @@ tools\mdb_export.cmd "MSU inca\Data\Calib\20kV Ol 2016 февраль\XPP Standa
 | `Norm Area Std` | измеренная интенсивность стандарта |
 | `Conc Std` | содержание элемента в стандарте, мас.% |
 | `E0` | ускоряющее напряжение, кВ |
-| `Elevation` | угол отбора, градусы (40) |
+| `Elevation` | угол съёма (отбора), градусы: 40 у Camebax, **35 у профилей МГУ** |
 | `Efficiency ratio` | относительная эффективность детектора |
 | `Label` | название стандарта (SiO2, Di N1, Ol-111312 …) |
 | `Date` | дата измерения |
 
 Именно по этой таблице программа считает k-отношения.
+
+## peakshape.csv — ширины и центры линий
+
+Экспорт таблицы `Profile optimizations` из `ProfileOptimizations.mdb` той же
+папки протокола (`tools\peakshape_export.ps1`, запускается так же — 32-битным
+PowerShell через `tools\mdb_export.cmd`):
+
+```bat
+tools\mdb_export.cmd "MSU inca\Data\Calib\20kV Ol 2016 февраль\ProfileOptimizations.mdb" ^
+                     "calibration\profiles\msu-ol\peakshape.csv" peakshape
+```
+
+```
+Atomic number;Line type;Delta energy (user);Delta energy (calculated);Dispersion (user);Dispersion (calculated);Measurement date
+16;1000;6.972676;7.435854;73.6618;75.39639;2016-03-22 00:34:00
+```
+
+* `Delta energy (user)` — на сколько эВ подогнанный центр линии ушёл от
+  табличной энергии (△E в колонке; химический сдвиг плюс неточность
+  калибровки по энергии).
+* `Dispersion (user)` — ширина пика (FWHM), эВ. Это главное: у X-Max 7 она
+  меняется от 23 эВ (C Kα) до 122 эВ (Fe Kα), а прежний алгоритм брал 120 эВ
+  для всех линий.
+* `(calculated)` — то же по модели INCA до оптимизации; `(user)` — подогнанное
+  значение, оно и используется.
+
+Без этого файла программа считает ширины по измерению пиков в самом спектре, а
+если и это не удалось — по типовой кривой разрешения; результат будет хуже, но
+посчитается.
 
 ## mac.csv / mac\chantler.csv
 

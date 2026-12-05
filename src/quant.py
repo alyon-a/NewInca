@@ -505,6 +505,39 @@ def set_absorption_enabled(on):
     return _save_settings(cp)
 
 
+_OVERRIDE = {}
+
+
+def algorithm():
+    """Which quantitative algorithm to use.
+
+    ``inca``    -- quant_inca: XPP matrix correction, per-line widths from INCA's
+                   own peak-shape table, every analysed element in the model.
+                   Reproduces INCA's own results on a project INCA quantified
+                   (see README, "Сверка с INCA").
+    ``classic`` -- the original window/background algorithm of this program.
+    """
+    if _OVERRIDE.get("algorithm"):
+        return _OVERRIDE["algorithm"]
+    v = settings().get("calibration", "algorithm", fallback="inca")
+    return v.strip().lower() if v else "inca"
+
+
+def set_algorithm(name, remember=True):
+    name = (name or "inca").strip().lower()
+    if name not in ("inca", "classic"):
+        name = "inca"
+    if not remember:            # a command-line switch for this run only
+        _OVERRIDE["algorithm"] = name
+        return True
+    _OVERRIDE.pop("algorithm", None)
+    cp = settings()
+    if not cp.has_section("calibration"):
+        cp.add_section("calibration")
+    cp.set("calibration", "algorithm", name)
+    return _save_settings(cp)
+
+
 # --------------------------------------------------------------------------- #
 #  physics tables
 # --------------------------------------------------------------------------- #

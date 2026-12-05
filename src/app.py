@@ -177,6 +177,10 @@ class App(tk.Tk):
         # left margin of the plot, set by the widest intensity label
         self._spec_left = 52
         self._spec_range = None
+        # (eV per channel, zero channel) of the spectrum on the plot: a 1K
+        # project has twice the channel width of a 2K one, so the axis has to
+        # come from the spectrum itself and not from the module constants
+        self._spec_axis = (I.EV_PER_CH, I.ZERO_CH)
         self._drag = None
         # composition table of the selected site: one row per analysis, plus a
         # cache keyed by the spectrum and the settings that change the numbers
@@ -223,6 +227,12 @@ class App(tk.Tk):
         self.absorb_var = tk.BooleanVar(value=Q.absorption_enabled())
         ttk.Checkbutton(bar, text="поправка", variable=self.absorb_var,
                         command=self.on_absorption_change).pack(side=tk.RIGHT, padx=(0, 4))
+        self.algo_box = ttk.Combobox(bar, state="readonly", width=17,
+                                     values=("как INCA (XPP)", "прежний"))
+        self.algo_box.pack(side=tk.RIGHT)
+        self.algo_box.bind("<<ComboboxSelected>>", self.on_algorithm_change)
+        self.algo_box.current(0 if Q.algorithm() == "inca" else 1)
+        ttk.Label(bar, text="Метод:").pack(side=tk.RIGHT, padx=(12, 4))
         self.mac_box = ttk.Combobox(bar, state="readonly", width=22)
         self.mac_box.pack(side=tk.RIGHT)
         self.mac_box.bind("<<ComboboxSelected>>", self.on_mac_change)
@@ -681,6 +691,17 @@ class App(tk.Tk):
         if self.lst.curselection():
             self.on_analysis_select()
 
+    def on_algorithm_change(self, _evt=None):
+        """switch between the INCA-compatible and the original algorithm"""
+        algo = "inca" if self.algo_box.current() == 0 else "classic"
+        Q.set_algorithm(algo)
+        self._row_cache.clear()
+        self.log("Метод: %s" % ("как INCA (XPP, ширины линий из профиля)"
+                                if algo == "inca" else "прежний (окно/фон)"))
+        self._refresh_table()
+        if self.lst.curselection():
+            self.on_analysis_select()
+
     def show_calibration(self):
         p = Q.active_profile()
         root = Q.calibration_root()
@@ -1011,17 +1032,27 @@ class App(tk.Tk):
 
     def _draw_spectrum(self, sp):
         self._spec = (sp.counts(), [l for l in sp.labels() if 0 < l[2] < 21000])
+        self._spec_axis = sp.calibration()
         self._view = None                 # a new spectrum starts at full range
         self._yview = None
         self._redraw_spectrum()
 
     # ---- spectrum view: horizontal zoom and pan ----------------------------
+    def _spec_kev(self, ch):
+        """channel -> keV on the axis of the spectrum that is on the plot"""
+        epc, zch = self._spec_axis
+        return (ch - zch) * epc / 1000.0
+
+    def _spec_channel(self, e_kev):
+        """keV -> (fractional) channel on the same axis"""
+        epc, zch = self._spec_axis
+        return e_kev * 1000.0 / epc + zch
+
     def _spec_limits(self):
         data = getattr(self, "_spec", None)
         if not data or len(data[0]) < 2:
             return None
-        n = len(data[0])
-        return I.to_energy(0) / 1000.0, I.to_energy(n - 1) / 1000.0
+        return self._spec_kev(0), self._spec_kev(len(data[0]) - 1)
 
     def _current_view(self):
         limits = self._spec_limits()
@@ -1269,7 +1300,7 @@ class App(tk.Tk):
             return y1 - (y1 - y0) * (self._to_disp(v) - y_lo) / y_span
 
         def E_of_ch(ch):
-            return I.to_energy(ch) / 1000.0
+            return self._spec_kev(ch)
 
         # grid
         for tick in ticks:
@@ -1296,8 +1327,8 @@ class App(tk.Tk):
                       font=(UI_FONT, 8))
 
         # spectrum: one value per pixel column (the maximum, so peaks survive)
-        ch_lo = max(0, int((e_lo * 1000.0) / I.EV_PER_CH + I.ZERO_CH) - 2)
-        ch_hi = min(n, int((e_hi * 1000.0) / I.EV_PER_CH + I.ZERO_CH) + 3)
+        ch_lo = max(0, int(self._spec_channel(e_lo)) - 2)
+        ch_hi = min(n, int(self._spec_channel(e_hi)) + 3)
         cols = max(1, int(x1 - x0))
         step_ch = max(0.05, (ch_hi - ch_lo) / cols)
         pts = []
@@ -1331,7 +1362,7 @@ class App(tk.Tk):
             e = energy / 1000.0
             if not (e_lo < e < e_hi):
                 continue
-            ch = int(round(energy / I.EV_PER_CH + I.ZERO_CH))
+            ch = int(round(self._spec_channel(energy / 1000.0)))
             if ch < 1 or ch >= n:
                 continue
             lo, hi = max(0, ch - 6), min(n, ch + 7)
@@ -1454,6 +1485,13 @@ class App(tk.Tk):
             if details["no_standard"]:
                 lines.append("Нет стандарта в этой калибровке: "
                              + ", ".join(details["no_standard"]))
+            # two quant lines closer than the detector resolves them: INCA says
+            # the same thing in its manual and leaves it to the operator
+            unresolved = details.get("unresolved") or []
+            if unresolved:
+                lines.append("Не разделяется по энергии: "
+                             + ", ".join("%s %s" % (sym, ser)
+                                         for sym, ser in unresolved))
         lines.append("μ/ρ: %s; поправка на поглощение %s"
                      % (Q.mac_title(),
                         "включена" if Q.absorption_enabled() else "выключена"))

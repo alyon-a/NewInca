@@ -28,6 +28,44 @@ from version import __version__  # noqa: E402
 SEP = ";" if os.name == "nt" else ":"
 DATA_DIRS = ["calibration", "points", "tools"]
 
+# FileVersion/ProductVersion of the .exe: Explorer, the file properties dialog
+# and update checkers read them, and an empty field makes a release look like a
+# build from nowhere.  PyInstaller takes a small python-literal resource file.
+VERSION_RESOURCE = '''VSVersionInfo(
+  ffi=FixedFileInfo(filevers=%(v4)s, prodvers=%(v4)s, mask=0x3f, flags=0x0,
+                    OS=0x40004, fileType=0x1, subtype=0x0, date=(0, 0)),
+  kids=[StringFileInfo([StringTable('040904B0',
+      [StringStruct('CompanyName', 'newINCA'),
+       StringStruct('FileDescription', %(desc)r),
+       StringStruct('FileVersion', %(vs)r),
+       StringStruct('InternalName', %(name)r),
+       StringStruct('OriginalFilename', %(name)r + '.exe'),
+       StringStruct('ProductName', 'newINCA'),
+       StringStruct('ProductVersion', %(vs)r)])]),
+   VarFileInfo([VarStruct('Translation', [1033, 1200])])]
+)
+'''
+
+
+def version_tuple(v):
+    """'0.1.8' -> (0, 1, 8, 0); a suffix such as '0.1.8-rc1' is ignored."""
+    parts = []
+    for chunk in str(v).replace("-", ".").split(".")[:4]:
+        digits = "".join(ch for ch in chunk if ch.isdigit())
+        parts.append(int(digits) if digits else 0)
+    while len(parts) < 4:
+        parts.append(0)
+    return tuple(parts)
+
+
+def version_file(desc, name, path):
+    """Write the version resource PyInstaller embeds into the executable."""
+    text = VERSION_RESOURCE % {"v4": version_tuple(__version__),
+                              "vs": __version__, "desc": desc, "name": name}
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(text)
+    return path
+
 
 def log(msg):
     """Print on consoles whose code page has no Cyrillic (a CI runner, cmd.exe)."""
@@ -69,13 +107,20 @@ def assemble_windows():
     out = os.path.join(DIST, "newINCA-win64")
     gui = os.path.join(BUILD, "pyi-gui")
     cli = os.path.join(BUILD, "pyi-cli")
+    spec = os.path.join(BUILD, "spec")
+    vgui = version_file("newINCA — чтение проектов INCA и расчёт составов",
+                        "newINCA", os.path.join(BUILD, "version-gui.txt"))
+    vcli = version_file("newINCA — командная строка",
+                        "newINCA-cli", os.path.join(BUILD, "version-cli.txt"))
     pyinstaller("--onedir", "--noconsole", "--name", "newINCA",
+                "--version-file", vgui,
                 "--distpath", gui, "--workpath", os.path.join(BUILD, "work-gui"),
-                "--specpath", os.path.join(BUILD, "spec"),
+                "--specpath", spec,
                 os.path.join(SRC, "main.py"))
     pyinstaller("--onedir", "--console", "--name", "newINCA-cli",
+                "--version-file", vcli,
                 "--distpath", cli, "--workpath", os.path.join(BUILD, "work-cli"),
-                "--specpath", os.path.join(BUILD, "spec"),
+                "--specpath", spec,
                 os.path.join(SRC, "main.py"))
 
     if os.path.isdir(out):

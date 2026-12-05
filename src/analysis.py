@@ -55,10 +55,13 @@ EL = {
     "Ni": (28, 7.4781, "NiO",    1, 1, 58.693, 74.692),
     "Cu": (29, 8.0478, "CuO",    1, 1, 63.546, 79.545),
     "Zn": (30, 8.6389, "ZnO",    1, 1, 65.380, 81.379),
+    "Rb": (37, 13.3953, "Rb2O",  2, 1, 85.468, 186.935),
+    "Sr": (38, 14.1650, "SrO",   1, 1, 87.620, 103.619),
 }
 
 OXIDE_ORDER = ["SiO2", "TiO2", "Al2O3", "Cr2O3", "V2O3", "FeO", "MnO", "MgO",
-               "CaO", "Na2O", "K2O", "P2O5", "SO3", "NiO", "CoO", "CuO", "ZnO"]
+               "CaO", "Na2O", "K2O", "P2O5", "SO3", "NiO", "CoO", "CuO", "ZnO",
+               "Rb2O", "SrO"]
 
 # K-beta energies of the same lines: measured only to take the K-beta of one
 # element out of the window of the K-alpha of the next one (Cr Kb -> Mn Ka,
@@ -267,6 +270,64 @@ def _as_float(v, default=None):
         return default
 
 
+def standards_geometry(cal_dir=None, detector=None):
+    """Take-off angle and accelerating voltage of a standards table.
+
+    INCA stores the detector geometry with every measurement ("Elevation", the
+    angle at which the detector sees the specimen); every matrix correction needs
+    it and it is NOT 40 degrees everywhere -- the MSU profiles were measured at
+    35.  Returns (take_off_deg, e0_kev) with sane fallbacks.
+    """
+    path = (os.path.join(cal_dir, "xpp_standards.csv") if cal_dir
+            else Q.standards_csv())
+    take_off, e0 = 40.0, None
+    if not os.path.exists(path):
+        return take_off, e0
+    try:
+        rows = list(csv.DictReader(open(path, encoding="utf-8-sig"),
+                                   delimiter=";"))
+    except Exception:
+        return take_off, e0
+    dets = [d for d in (_as_int(r.get("Detector Type")) for r in rows)
+            if d is not None]
+    if detector is None and dets:
+        counts = {}
+        for r in rows:
+            d = _as_int(r.get("Detector Type"))
+            if d is not None:
+                counts[d] = counts.get(d, 0) + 1
+        detector = max(counts, key=counts.get) if counts else None
+    for r in rows:
+        d = _as_int(r.get("Detector Type"))
+        if detector is not None and d != detector:
+            continue
+        v = _as_float(r.get("Elevation"))
+        if v and 5.0 <= v <= 85.0:
+            take_off = v
+        e = _as_int(r.get("E0"))
+        if e:
+            e0 = e
+        break
+    return take_off, e0
+
+
+# The three line types INCA stores a standard for, by the series they belong to
+LINE_TYPE = {"K": 1000, "L": 1001, "M": 1002}
+
+
+def _std_entry(r, z, e, sym):
+    """One standards row -> the dictionary the rest of the program expects."""
+    conc = (_as_float(r.get("Conc Std"), 0.0) or 0.0) / 100.0
+    label = (r.get("Label") or "").strip()
+    return {"z": z, "e": e,
+            "conc": conc,
+            "area": _as_float(r.get("Norm Area Std"), 0.0) or 0.0,
+            "label": label,
+            "comp": standard_composition(label, conc, sym),
+            "date": r.get("Date") or "",
+            "det": _as_int(r.get("Detector Type"), 0)}
+
+
 def load_standards(cal_dir=None, detector=None, e0=None, prefer_newest=False):
     """Read the XPP standards table and choose one row per element.
 
@@ -318,37 +379,48 @@ def load_standards(cal_dir=None, detector=None, e0=None, prefer_newest=False):
 
     out = {}
     for sym, (z, e, *_r) in EL.items():
-        def cands_at(voltage):
-            return [r for r in clean
-                    if _as_int(r["Atomic Number"]) == z
-                    and _as_int(r["Line Type"]) == 1000
-                    and _as_int(r["E0"]) == voltage
-                    and (r.get("Label") or "").strip() not in ("Not defined", "")]
+        def pick(line_type):
+            """Best row of one line of this element (K-alpha, L-alpha, M-alpha).
 
-        cands = cands_at(e0)
-        if not cands:
-            # a table measured at a different kV: still better than nothing
+            INCA keys its standards by element *and line*: an element measured
+            on its L line must be divided by the intensity the standard gave on
+            that same L line.  A table row keeps the line in "Line Type" --
+            1000 K-alpha, 1001 L-alpha, 1002 M-alpha.
+            """
             cands = [r for r in clean
                      if _as_int(r["Atomic Number"]) == z
-                     and _as_int(r["Line Type"]) == 1000
-                     and (r.get("Label") or "").strip() not in ("Not defined", "")]
-        if not cands:
+                     and _as_int(r["Line Type"]) == line_type
+                     and _as_int(r["E0"]) == e0
+                     and (r.get("Label") or "").strip() not in
+                     ("Not defined", "")]
+            if not cands:
+                # a table measured at a different kV: still better than none
+                cands = [r for r in clean
+                         if _as_int(r["Atomic Number"]) == z
+                         and _as_int(r["Line Type"]) == line_type
+                         and (r.get("Label") or "").strip() not in
+                         ("Not defined", "")]
+            if not cands:
+                return None
+            # prefer the requested detector, then the oldest (or newest) row
+            off_det = [r for r in cands if _as_int(r["Detector Type"]) != detector]
+            if off_det and len(off_det) < len(cands):
+                cands = [r for r in cands if _as_int(r["Detector Type"]) == detector]
+            cands.sort(key=lambda r: r.get("Date") or "",
+                       reverse=bool(prefer_newest))
+            return cands[0]
+
+        base = pick(1000)
+        if base is None:
             continue
-        # prefer the requested detector, then the oldest (or newest) measurement
-        off_det = [r for r in cands if _as_int(r["Detector Type"]) != detector]
-        if off_det and len(off_det) < len(cands):
-            cands = [r for r in cands if _as_int(r["Detector Type"]) == detector]
-        cands.sort(key=lambda r: r.get("Date") or "", reverse=bool(prefer_newest))
-        r = cands[0]
-        conc = (_as_float(r.get("Conc Std"), 0.0) or 0.0) / 100.0
-        label = (r.get("Label") or "").strip()
-        out[sym] = {"z": z, "e": e,
-                    "conc": conc,
-                    "area": _as_float(r.get("Norm Area Std"), 0.0) or 0.0,
-                    "label": label,
-                    "comp": standard_composition(label, conc, sym),
-                    "date": r.get("Date") or "",
-                    "det": _as_int(r.get("Detector Type"), 0)}
+        out[sym] = _std_entry(base, z, e, sym)
+        # every line the table holds for this element, for the methods that
+        # quantify on L or M (see quant_inca.std_line)
+        out[sym]["lines"] = {}
+        for line_type in LINE_TYPE.values():
+            r = pick(line_type)
+            if r is not None:
+                out[sym]["lines"][line_type] = _std_entry(r, z, None, sym)
     return out
 
 
@@ -417,7 +489,7 @@ def _absorb(comp_unk, std, e_keV, e0=20.0, take_off=40.0):
 
 
 def quantify(counts, std, fwhm=120.0, allowed=None, elements=None, e0=20.0,
-             take_off=40.0, absorption=None):
+             take_off=40.0, absorption=None, ev_per_ch=None, zero_ch=None):
     """Integrate the lines of ``std`` and turn them into weight fractions.
 
     ``elements``: the symbols to quantify, in the order they should be reported.
@@ -425,6 +497,9 @@ def quantify(counts, std, fwhm=120.0, allowed=None, elements=None, e0=20.0,
     (``inca_ipj.Spectrum.element_set()``) -- kept for callers that only have
     that.  Oxygen is always kept: it is needed for the absorption matrix and is
     dropped again by ``to_oxides``.
+
+    ``ev_per_ch`` / ``zero_ch``: the energy axis of these counts, normally
+    ``inca_ipj.Spectrum.calibration()``; None means the 2K reference axis.
 
     ``absorption``: apply the matrix correction f(standard)/f(sample).  None
     means "as the settings say" (off by default, see quant.absorption_enabled).
@@ -441,7 +516,9 @@ def quantify(counts, std, fwhm=120.0, allowed=None, elements=None, e0=20.0,
     if not syms:
         return {}, {}
     components = [(s, EL[s][1], KB.get(s), KB_RATIO.get(s, 0.0)) for s in syms]
-    measured = Q.measure_lines(counts, components, I.EV_PER_CH, I.ZERO_CH,
+    measured = Q.measure_lines(counts, components,
+                               I.EV_PER_CH if ev_per_ch is None else ev_per_ch,
+                               I.ZERO_CH if zero_ch is None else zero_ch,
                                fwhm_ev=fwhm)
     areas = {s: measured.get(s, 0.0) for s in syms}
     raw = {sym: a * std[sym]["conc"] / std[sym]["area"]
@@ -478,8 +555,20 @@ def labelled_elements(sp):
     return out
 
 
-def quantify_spectrum(sp, std, fwhm=120.0, absorption=None):
+ALGORITHMS = {
+    "inca": "как INCA: XPP, ширины линий из профиля, элементы списка анализа",
+    "classic": "прежний: окно ±0.55 FWHM, локальный фон, k-отношение",
+}
+
+
+def quantify_spectrum(sp, std, fwhm=120.0, absorption=None, algorithm=None,
+                      cal_dir=None):
     """One spectrum -> (comp, oxides, details) with a consistent element list.
+
+    ``algorithm``: "inca" (quant_inca: XPP, per-line widths taken from INCA's
+    own profile, every element of the calibration in the model) or "classic"
+    (the original window/background algorithm).  None means the setting in
+    settings.ini.
 
     ``details`` has three groups so the caller can explain the result instead of
     hiding what was left out:
@@ -490,6 +579,9 @@ def quantify_spectrum(sp, std, fwhm=120.0, absorption=None):
         no_oxide    -- quantified, but has no conventional oxide (C, O, F, Cl):
                        reported as the element
     """
+    algo = algorithm or Q.algorithm()
+    if algo == "inca":
+        return _quantify_inca_spectrum(sp, std, absorption, cal_dir)
     counts = sp.counts()
     labels = labelled_elements(sp)
     searched = sp.element_set()
@@ -505,8 +597,10 @@ def quantify_spectrum(sp, std, fwhm=120.0, absorption=None):
     missing = [s for s in syms if s not in std]
     if "O" not in quantified and "O" in std:
         quantified.append("O")          # matrix for the absorption correction
+    ev_per_ch, zero_ch = sp.calibration()
     comp, areas = quantify(counts, std, fwhm=fwhm, elements=quantified,
-                           absorption=absorption)
+                           absorption=absorption,
+                           ev_per_ch=ev_per_ch, zero_ch=zero_ch)
     ox = to_oxides(comp)
     # every element of the spectrum is accounted for: it either has an oxide in
     # the result or is listed as an element (C, O, F, Cl)
@@ -515,6 +609,83 @@ def quantify_spectrum(sp, std, fwhm=120.0, absorption=None):
                       "no_standard": missing,
                       "no_oxide": no_oxide,
                       "areas": areas}
+
+
+def inca_elements(sp, std):
+    """The elements INCA itself quantifies: the acquisition's analysis list.
+
+    A standards table carries a row for everything the instrument was ever
+    calibrated on -- the MSU profiles have F (CaF2) and Sr (SrF2) among them --
+    and building the model from the whole table means that every project gets
+    measured for them too.  Those two lines are exactly where a spectrum has no
+    peak of its own: F K-alpha (0.677 keV) sits on the Fe L-alpha / Mn L-alpha
+    multiplet, Sr K-alpha (14.165 keV) on the continuum.  Both then come out at
+    a few tenths of a per cent from counts that belong to their neighbours.
+
+    INCA quantifies the elements it was told to search for, which the project
+    stores per spectrum (``inca_ipj.Spectrum.element_set``).  Oxygen is kept even
+    when the list lacks it: it is the matrix of the absorption correction, and
+    ``to_oxides`` drops it again.
+    """
+    zs = sp.element_set()
+    if not zs:
+        return list(std)                  # no list in the project: old behaviour
+    syms = [sym for sym, row in EL.items() if row[0] in zs]
+    if "O" not in syms and "O" in std:
+        syms.insert(0, "O")
+    return syms
+
+
+def _quantify_inca_spectrum(sp, std, absorption=None, cal_dir=None):
+    """The INCA-compatible algorithm (quant_inca) dressed as the old interface."""
+    import inca_ipj as I
+    import quant_inca as NI
+    if cal_dir is None:
+        try:
+            cal_dir = Q.active_profile().path
+        except Exception:
+            cal_dir = None
+    shape = NI.PeakShape(os.path.join(cal_dir, NI.PeakShape.FILE)
+                         if cal_dir else None)
+    take_off, e0_std = standards_geometry(cal_dir)
+    e0 = sp.em_conditions().get("kV") or e0_std or 20.0
+    if absorption is None:
+        absorption = True          # XPP is the point of this algorithm
+    elements = inca_elements(sp, std)
+    ev_per_ch, zero_ch = sp.calibration()
+    comp, det = NI.quantify(sp.counts(), std, elements=elements,
+                            ev_per_ch=ev_per_ch,
+                            zero_ch=zero_ch, e0_kev=e0,
+                            take_off=take_off, shape=shape,
+                            res=None, absorption=absorption)
+    if not comp:
+        # nothing of the analysis list could be quantified: say which of the
+        # labelled elements the calibration has no standard for, instead of a
+        # silently empty result
+        return {}, {}, {"quantified": [],
+                        "no_standard": [s for s in labelled_elements(sp)
+                                        if s not in std],
+                        "no_oxide": [],
+                        "areas": {}, "elements": elements}
+    ox = to_oxides(comp)
+    quant = [s for s in det.get("series", {}) if comp.get(s, 0) > 0]
+    present = [s for s in quant if comp.get(s, 0) > 0]
+    labelled = labelled_elements(sp)
+    missing = [s for s in labelled if s not in std]
+    # an element of the analysis list whose *chosen line* the table never
+    # measured (Sr L-alpha in a table that only holds Sr K-alpha)
+    for s in det.get("no_line_standard") or ():
+        if s not in missing:
+            missing.append(s)
+    return comp, ox, {"quantified": [s for s in present if s != "O"],
+                      "no_standard": missing,
+                      "no_oxide": [s for s in comp if EL[s][2] is None],
+                      "areas": det.get("areas", {}),
+                      "factors": det.get("factors", {}),
+                      "take_off": take_off,
+                      "elements": elements,
+                      "present": present,
+                      "unresolved": det.get("unresolved") or []}
 
 
 def to_oxides(comp):
@@ -537,7 +708,7 @@ def is_failed(counts):
 
 
 def analyse_project(project_path=None, std=None, progress=None, project=None,
-                    cal_dir=None, detector=None, e0=None):
+                    cal_dir=None, detector=None, e0=None, algorithm=None):
     """returns a list of records, one per spectrum (usable and failed)
 
     ``project`` may be an already-read inca_ipj.Project; otherwise the file is
@@ -570,7 +741,9 @@ def analyse_project(project_path=None, std=None, progress=None, project=None,
                     rec["failed"] = True
                     recs.append(rec)
                     continue
-                comp, ox, details = quantify_spectrum(sp, std)
+                comp, ox, details = quantify_spectrum(sp, std,
+                                                      algorithm=algorithm,
+                                                      cal_dir=cal_dir)
                 rec["failed"] = False
                 rec["comp"] = comp
                 rec["oxides"] = ox
