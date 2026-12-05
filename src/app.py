@@ -168,6 +168,10 @@ class App(tk.Tk):
         self._std = None
         self._std_key = None
         self._export_finished = False
+        self._minal_finished = False
+        # the clipboard can only be touched from the main thread: the worker
+        # leaves the table here and _drain_log puts it on the clipboard
+        self._clipq = queue.Queue()
         # spectrum view: (energy_lo, energy_hi) in keV, None = whole spectrum
         self._view = None
         # the same for intensity, in the units of the chosen scale
@@ -206,6 +210,12 @@ class App(tk.Tk):
         self.btn_export = ttk.Button(bar, text="Экспорт изображений и расчёт",
                                      command=self.export_all, state=tk.DISABLED)
         self.btn_export.pack(side=tk.LEFT)
+        # MINAL does not read .ipj: it reads a TAB table, so this is the one
+        # button that hands the analyses over to it (and puts them on the
+        # clipboard, which MINAL also pastes)
+        self.btn_minal = ttk.Button(bar, text="Для MINAL (TAB)…",
+                                    command=self.export_minal, state=tk.DISABLED)
+        self.btn_minal.pack(side=tk.LEFT, padx=(6, 0))
 
         ttk.Button(bar, text="?", width=3, command=self.show_calibration).pack(side=tk.RIGHT)
         self.profile_box = ttk.Combobox(bar, state="readonly", width=30)
@@ -588,10 +598,27 @@ class App(tk.Tk):
             pass
         except Exception:
             pass
+        try:
+            while True:
+                text, path = self._clipq.get_nowait()
+                self.clipboard_clear()
+                self.clipboard_append(text)
+                self.update_idletasks()
+                self.log("Таблица скопирована в буфер обмена — в MINAL: "
+                         "Edit → Paste → Append (Ctrl+V).")
+                self.log("Файл: %s" % path)
+        except queue.Empty:
+            pass
+        except Exception as e:
+            self.log("Не удалось положить таблицу в буфер обмена: %s" % e)
         if self._export_finished:
             self._export_finished = False
             if self.project_path:
                 self.btn_export.configure(state=tk.NORMAL)
+        if self._minal_finished:
+            self._minal_finished = False
+            if self.project_path:
+                self.btn_minal.configure(state=tk.NORMAL)
         try:
             self.after(120, self._drain_log)
         except Exception:
@@ -762,6 +789,7 @@ class App(tk.Tk):
         self._std_key = None
         self._fill_tree()
         self.btn_export.configure(state=tk.NORMAL)
+        self.btn_minal.configure(state=tk.NORMAL)
         self.log("Открыт: %s" % path)
         for line in self.proj.format.describe():
             self.log("  " + line)
@@ -1564,6 +1592,35 @@ class App(tk.Tk):
                 self.log("ОШИБКА:\n" + traceback.format_exc())
             finally:
                 self._export_finished = True
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def export_minal(self):
+        """Hand the analyses over to MINAL: a .TAB file plus the same table on
+        the clipboard.  Images are not drawn here -- that is the full export --
+        but MINAL takes its picture from the folder by hand anyway."""
+        if not self.project_path:
+            return
+        self.btn_minal.configure(state=tk.DISABLED)
+        self.log("Таблица для MINAL: расчёт…")
+
+        def work():
+            try:
+                info = pipeline.export_minal(self.project_path, self.outdir,
+                                             log=self.log)
+                if not info["rows"]:
+                    self.log("В таблице нет ни одного анализа — в буфер обмена "
+                             "ничего не копирую.")
+                    return
+                with open(info["path"], "rb") as fh:
+                    data = fh.read()
+                self._clipq.put((data.decode("cp1251", "replace"), info["path"]))
+                self.log("Готово: %d анализов; картинки лежат рядом с таблицей — "
+                         "MINAL подхватит их сам." % info["rows"])
+            except Exception:
+                self.log("ОШИБКА:\n" + traceback.format_exc())
+            finally:
+                self._minal_finished = True
 
         threading.Thread(target=work, daemon=True).start()
 

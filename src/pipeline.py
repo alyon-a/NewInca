@@ -16,6 +16,7 @@ if HERE not in sys.path:
 
 import inca_ipj as I
 import analysis
+import minal
 import points as ptmod
 import render
 import quant as Q
@@ -63,6 +64,47 @@ def resolve_profile(fmt, profile=None):
         if p is not None:
             return p, "выбран вручную"
     return Q.suggest_for(fmt)
+
+
+def minal_comments(project_path, prof):
+    """Comment rows for the .TAB: one cell each, MINAL keeps them in Notes.
+
+    A file found on a disk half a year later should say what produced it and
+    with which calibration, without the project lying next to it.
+    """
+    import version
+    return [
+        "newINCA %s · %s" % (version.__version__, os.path.basename(project_path)),
+        "калибровка: %s [%s]" % (prof.title, prof.slug),
+        "поправка на поглощение: %s; таблица поглощения: %s"
+        % ("включена" if Q.absorption_enabled() else "выключена", Q.mac_title()),
+    ]
+
+
+def write_minal(recs, path, project=None, project_path="", prof=None,
+                coords=True, images=True, mode="px", log=print):
+    """Write the MINAL table (and, by default, its pictures) and report."""
+    xy = (minal.coordinates(project, mode=mode)
+          if (coords and project is not None) else {})
+    info = minal.write(recs, path, coords=xy, mode=mode,
+                       comments=minal_comments(project_path, prof)
+                       if prof is not None else ())
+    log("Таблица для MINAL: %s (%d анализов%s)"
+        % (info["path"], info["rows"],
+           ", пропущено %d" % len(info["skipped"]) if info["skipped"] else ""))
+    info["pictures"] = []
+    if images and project is not None:
+        info["pictures"] = minal.write_images(
+            project, os.path.dirname(os.path.abspath(path)), log=log)
+    if info["skipped"]:
+        for site, spec, why in info["skipped"][:10]:
+            log("  не перенесено: %s / %s — %s" % (site, spec, why))
+        if len(info["skipped"]) > 10:
+            log("  … всего не перенесено %d" % len(info["skipped"]))
+    if info["bad_chars"]:
+        log("  ВНИМАНИЕ: кодировка CP1251 не содержит %s — заменено на «?»"
+            % ", ".join(repr(c) for c in info["bad_chars"]))
+    return info
 
 
 def export_project(project_path, outdir, app_dir=None, log=print,
@@ -185,6 +227,11 @@ def export_project(project_path, outdir, app_dir=None, log=print,
         ok = sum(1 for r in recs if not r.get("failed") and not r.get("no_oxides"))
         log("Таблица результатов: %s (%d строк, из них %d с оксидами)"
             % (csv_path, len(recs), ok))
+        minal_info = write_minal(recs, os.path.join(outdir, "minal.tab"),
+                                 project=proj, project_path=project_path,
+                                 prof=prof, log=log)
+    else:
+        minal_info = None
     log("Готово: %d изображений в %s" % (n_img, imgdir))
     if n_cards:
         log("Карточек с таблицей анализов (участки без растра): %d" % n_cards)
@@ -193,7 +240,39 @@ def export_project(project_path, outdir, app_dir=None, log=print,
     return {"images": n_img, "cards": n_cards, "records": recs, "outdir": outdir,
             "points": n_pts, "sites_with_coords": n_sites_with_coords,
             "profile": prof.slug, "profile_title": prof.title,
-            "reason": reason, "format": fmt.as_dict()}
+            "reason": reason, "format": fmt.as_dict(), "minal": minal_info}
+
+
+def export_minal(project_path, outdir, profile=None, coords=True, images=True,
+                 mode="px", log=print, progress=None):
+    """Only what MINAL needs -- the table and its pictures, no full export.
+
+    The heavy part of a full export is annotating the pictures for printing; a
+    user who just wants to continue in MINAL should not wait for it.
+    """
+    os.makedirs(outdir, exist_ok=True)
+    log("Чтение проекта: %s" % os.path.basename(project_path))
+    proj = I.Project(project_path)
+    prof, reason = resolve_profile(proj.format, profile)
+    if not prof.has_standards():
+        # the same condition export_project reports instead of failing: without
+        # a standards table there are no concentrations, hence no table
+        log("Калибровка: в профиле «%s» нет %s — таблицу составить нельзя"
+            % (prof.title, Q.STANDARDS_CSV))
+        return {"path": "", "rows": 0, "columns": [], "skipped": [],
+                "warnings": ["нет таблицы стандартов"], "bad_chars": [],
+                "records": [], "pictures": [], "profile": prof.slug,
+                "profile_title": prof.title}
+    log("Калибровка: %s (%s; %s)" % (prof.title, prof.slug, reason))
+    recs = analysis.analyse_project(project=proj, cal_dir=prof.path,
+                                    progress=progress)
+    info = write_minal(recs, os.path.join(outdir, "minal.tab"), project=proj,
+                       project_path=project_path, prof=prof, coords=coords,
+                       images=images, mode=mode, log=log)
+    info["records"] = recs
+    info["profile"] = prof.slug
+    info["profile_title"] = prof.title
+    return info
 
 
 def render_safe(name):
