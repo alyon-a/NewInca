@@ -114,16 +114,16 @@ def draw_line_area(draw, pts, label, font, colour=(255, 40, 40), min_box=MIN_BOX
     _label_box(draw, x1 + 1, (y0 + y1) / 2.0, label, font, colour)
 
 
-def scale_bar(width, field_width_um):
+def scale_bar(width, field_width_um, *, min_length_um=1.0):
     """Return the bar length in display units and the physical-length label.
 
-    None when the field width is unknown or shorter than one micrometre, so a
-    rare or malformed acquisition record cannot break the export.
+    None when the field width is invalid or the target bar is below the
+    minimum. The interactive viewer can display sub-micrometre bars.
     """
-    if not field_width_um or field_width_um <= 0:
+    if not field_width_um or not math.isfinite(field_width_um) or field_width_um <= 0:
         return None
     target = field_width_um / 3.0
-    if target < 1:
+    if target <= 0 or target < min_length_um:
         return None
     decade = 10 ** math.floor(math.log10(target))
     length = max(step * decade for step in (1, 2, 5) if step * decade <= target)
