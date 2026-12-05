@@ -196,40 +196,90 @@ class App(tk.Tk):
         self.log("Коэффициенты поглощения: %s" % Q.mac_title())
 
     # ------------------------------------------------------------------ ui
+    def _menu_arrow(self, parent, menu):
+        """Draw a compact arrow without macOS's native menubutton decoration."""
+        background = ttk.Style(self).lookup("TFrame", "background") or self.cget("background")
+        arrow = tk.Canvas(parent, width=20, height=24, background=background,
+                          borderwidth=0, highlightthickness=0, takefocus=True)
+        arrow.pack(side=tk.LEFT, fill=tk.Y)
+
+        def draw(_event=None):
+            arrow.delete("all")
+            x, y = arrow.winfo_width() / 2, arrow.winfo_height() / 2
+            arrow.create_polygon(x - 3, y - 2, x + 3, y - 2, x, y + 2,
+                                  fill="#444444", outline="")
+
+        def popup(_event=None):
+            arrow.focus_set()
+            try:
+                menu.tk_popup(arrow.winfo_rootx(), arrow.winfo_rooty() + arrow.winfo_height())
+            finally:
+                menu.grab_release()
+            return "break"
+
+        arrow.bind("<Configure>", draw)
+        for event in ("<Button-1>", "<space>", "<Return>", "<Down>"):
+            arrow.bind(event, popup)
+        return arrow
+
+    def _layout_toolbar(self, _event=None):
+        """Wrap whole controls, keeping labels and dropdown arrows together."""
+        available = max(1, self._toolbar.winfo_width() - 12)
+        x, y, row_height = 0, 0, 0
+        for item in self._toolbar_items:
+            width, height = item.winfo_reqwidth(), item.winfo_reqheight()
+            if x and x + width > available:
+                x = 0
+                y += row_height + 6
+                row_height = 0
+            item.place(x=x + 6, y=y + 4, width=width, height=height)
+            x += width + 6
+            row_height = max(row_height, height)
+        self._toolbar.configure(height=y + row_height + 8)
+
     def _build_ui(self):
-        bar = ttk.Frame(self, padding=(6, 4))
+        bar = ttk.Frame(self)
         bar.pack(side=tk.TOP, fill=tk.X)
-        ttk.Button(bar, text="Открыть проект…", command=self.open_project).pack(side=tk.LEFT)
-        recent_button = ttk.Menubutton(bar, text="▾", width=2)
-        self.recent_menu = tk.Menu(recent_button, tearoff=False,
+        self._toolbar = bar
+        open_group = ttk.Frame(bar)
+        ttk.Button(open_group, text="Открыть проект…", command=self.open_project).pack(side=tk.LEFT)
+        self.recent_menu = tk.Menu(open_group, tearoff=False,
                                    postcommand=self._populate_recent_menu)
-        recent_button.configure(menu=self.recent_menu)
-        recent_button.pack(side=tk.LEFT)
-        ttk.Button(bar, text="Папка вывода…", command=self.choose_out).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Separator(bar, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=8)
-        self.btn_export = ttk.Button(bar, text="Экспорт изображений и расчёт",
+        self._menu_arrow(open_group, self.recent_menu)
+        folder_button = ttk.Button(bar, text="Папка вывода…", command=self.choose_out)
+        export_group = ttk.Frame(bar)
+        self.btn_export = ttk.Button(export_group, text="Экспорт изображений и расчёт",
                                      command=self.export_all, state=tk.DISABLED)
         self.btn_export.pack(side=tk.LEFT)
+        self.export_menu = tk.Menu(bar, tearoff=False,
+                                   postcommand=self._refresh_export_menu)
+        self.export_menu.add_command(label="Экспортировать данное изображение",
+                                     command=self.export_current_image)
+        self._menu_arrow(export_group, self.export_menu)
         # MINAL does not read .ipj: it reads a TAB table, so this is the one
         # button that hands the analyses over to it (and puts them on the
         # clipboard, which MINAL also pastes)
         self.btn_minal = ttk.Button(bar, text="Для MINAL (TAB)…",
                                     command=self.export_minal, state=tk.DISABLED)
-        self.btn_minal.pack(side=tk.LEFT, padx=(6, 0))
-
-        ttk.Button(bar, text="?", width=3, command=self.show_calibration).pack(side=tk.RIGHT)
-        self.profile_box = ttk.Combobox(bar, state="readonly", width=30)
-        self.profile_box.pack(side=tk.RIGHT)
+        calibration_group = ttk.Frame(bar)
+        ttk.Label(calibration_group, text="Калибровка:").pack(side=tk.LEFT, padx=(0, 4))
+        self.profile_box = ttk.Combobox(calibration_group, state="readonly", width=30)
+        self.profile_box.pack(side=tk.LEFT)
         self.profile_box.bind("<<ComboboxSelected>>", self.on_profile_change)
-        ttk.Label(bar, text="Калибровка:").pack(side=tk.RIGHT, padx=(12, 4))
+        help_button = ttk.Button(bar, text="?", width=3, command=self.show_calibration)
 
         self.absorb_var = tk.BooleanVar(value=Q.absorption_enabled())
-        ttk.Checkbutton(bar, text="поправка", variable=self.absorb_var,
-                        command=self.on_absorption_change).pack(side=tk.RIGHT, padx=(0, 4))
-        self.mac_box = ttk.Combobox(bar, state="readonly", width=22)
-        self.mac_box.pack(side=tk.RIGHT)
+        absorption_button = ttk.Checkbutton(bar, text="поправка", variable=self.absorb_var,
+                                            command=self.on_absorption_change)
+        mac_group = ttk.Frame(bar)
+        ttk.Label(mac_group, text="μ/ρ:").pack(side=tk.LEFT, padx=(0, 4))
+        self.mac_box = ttk.Combobox(mac_group, state="readonly", width=22)
+        self.mac_box.pack(side=tk.LEFT)
         self.mac_box.bind("<<ComboboxSelected>>", self.on_mac_change)
-        ttk.Label(bar, text="μ/ρ:").pack(side=tk.RIGHT, padx=(12, 4))
+        self._toolbar_items = (open_group, folder_button, export_group, self.btn_minal,
+                               mac_group, absorption_button, calibration_group, help_button)
+        bar.bind("<Configure>", self._layout_toolbar)
+        self.after_idle(self._layout_toolbar)
 
         pw = ttk.PanedWindow(self, orient=tk.HORIZONTAL)
         pw.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
@@ -1034,15 +1084,15 @@ class App(tk.Tk):
         pixels, text = bar
         x, y = left + 8, bottom - 7
         label = self.canvas.create_text(x, y - 5, text=text, anchor="sw",
-                                        fill="white", font=("Arial", 11))
+                                        fill="white", font=("Arial", 11), tags="scale_bar")
         _, label_top, label_right, _ = self.canvas.bbox(label)
         plate = self.canvas.create_rectangle(left + 3, label_top - 2,
                                               max(x + pixels, label_right) + 5,
-                                              y + 4, fill="black", width=0)
+                                              y + 4, fill="black", width=0, tags="scale_bar")
         self.canvas.tag_lower(plate, label)
-        self.canvas.create_line(x, y, x + pixels, y, fill="white", width=2)
+        self.canvas.create_line(x, y, x + pixels, y, fill="white", width=2, tags="scale_bar")
         for end in (x, x + pixels):
-            self.canvas.create_line(end, y - 3, end, y + 2, fill="white")
+            self.canvas.create_line(end, y - 3, end, y + 2, fill="white", tags="scale_bar")
 
     def _draw_card(self, f):
         state = {"points": "есть", "empty": "нет: ChordList записан пустым",
@@ -1576,6 +1626,85 @@ class App(tk.Tk):
         return self._std
 
     # --------------------------------------------------------------- export
+    def _refresh_export_menu(self):
+        self.export_menu.entryconfigure(0, state=(tk.NORMAL if self._img_ref is not None
+                                                 else tk.DISABLED))
+
+    def _current_image_export(self, include_markers=True):
+        """Render the visible crop with high-resolution, antialiased overlays."""
+        from PIL import Image, ImageDraw
+        from tkinter import font as tkfont
+
+        left, top, right, bottom = self._image_bounds
+        width, height = right - left, bottom - top
+        output_scale = 1200 / max(width, height)
+        output_size = (max(1, round(width * output_scale)), max(1, round(height * output_scale)))
+        # Render overlays at twice the output resolution for smooth thin strokes.
+        factor = output_scale * 2
+        ox, oy = self._img_origin
+        source = self._image_source
+        box = (max(0, (left - ox) / self._scale),
+               max(0, (top - oy) / self._scale),
+               min(source.width, (right - ox) / self._scale),
+               min(source.height, (bottom - oy) / self._scale))
+        image = source.resize((output_size[0] * 2, output_size[1] * 2),
+                              Image.Resampling.LANCZOS, box=box).convert("RGB")
+        draw = ImageDraw.Draw(image)
+        for item in self.canvas.find_all():
+            if not include_markers and "scale_bar" not in self.canvas.gettags(item):
+                continue
+            kind = self.canvas.type(item)
+            if kind not in ("text", "oval", "rectangle", "line"):
+                continue
+            coords = self.canvas.coords(item)
+            xy = [((coords[i] - left) * factor, (coords[i + 1] - top) * factor)
+                  for i in range(0, len(coords), 2)]
+            fill = self.canvas.itemcget(item, "fill") or None
+            if fill:
+                fill = tuple(value // 257 for value in self.canvas.winfo_rgb(fill))
+            if kind == "text":
+                font = tkfont.Font(self.canvas, font=self.canvas.itemcget(item, "font"))
+                size = font.actual("size")
+                pixels = abs(size) if size < 0 else size * float(self.tk.call("tk", "scaling"))
+                pil_font = render._font(max(1, round(pixels * factor)), bold=font.actual("weight") == "bold")
+                anchor = self.canvas.itemcget(item, "anchor")
+                horizontal = "l" if "w" in anchor else "r" if "e" in anchor else "m"
+                vertical = "t" if "n" in anchor else "b" if "s" in anchor else "m"
+                draw.text(xy[0], self.canvas.itemcget(item, "text"), font=pil_font,
+                          fill=fill, anchor=horizontal + vertical)
+            elif kind in ("oval", "rectangle"):
+                outline = self.canvas.itemcget(item, "outline") or None
+                width = round(float(self.canvas.itemcget(item, "width")) * factor)
+                if outline and width:
+                    outline = tuple(value // 257 for value in self.canvas.winfo_rgb(outline))
+                else:
+                    outline = None
+                shape = draw.ellipse if kind == "oval" else draw.rectangle
+                shape(xy, fill=fill, outline=outline, width=max(1, width))
+            elif kind == "line":
+                width = max(1, round(float(self.canvas.itemcget(item, "width")) * factor))
+                draw.line(xy, fill=fill, width=width)
+        return image.resize(output_size, Image.Resampling.LANCZOS)
+
+    def export_current_image(self):
+        if self._img_ref is None or self.current_fov is None:
+            return
+        try:
+            image = self._current_image_export()
+            clean_image = self._current_image_export(include_markers=False)
+            os.makedirs(self.outdir, exist_ok=True)
+            name = pipeline.render_safe(self.current_fov.name() or self.current_fov.id)
+            name += "_view_" + datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            path = os.path.join(self.outdir, name + ".png")
+            clean_path = os.path.join(self.outdir, name + "_no_points.png")
+            image.save(path, format="PNG", dpi=(96, 96), optimize=True)
+            clean_image.save(clean_path, format="PNG", dpi=(96, 96), optimize=True)
+            self.log("Текущий вид изображения сохранён: %s" % path)
+            self.log("Изображение без точек анализа сохранено: %s" % clean_path)
+            self.status.set("Сохранены два изображения в %s" % self.outdir)
+        except Exception as e:
+            messagebox.showerror("Ошибка экспорта", "Не удалось сохранить изображение:\n%s" % e)
+
     def export_all(self):
         if not self.project_path:
             return
